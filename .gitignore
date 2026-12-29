@@ -1,0 +1,12 @@
+# Papers and results stay on your computer
+pdfs/*
+!pdfs/.gitkeep
+scanned_originals/
+*.xlsx
+*.pdf
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
