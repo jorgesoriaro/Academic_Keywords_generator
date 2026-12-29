@@ -10,7 +10,9 @@ same result for the same inputs and settings.
 
 How a keyword is chosen
 -----------------------
-(Version 2: better detection of titles, authors and sections.)
+(Version 3. A word is no longer counted where it is
+ part of a longer phrase, equivalent dictionary keywords can be grouped, the
+ dictionary has a smaller head start and words split into pieces are repaired.)
 
 1. The PDF text is split into sections: title, the paper's own "Keywords:"
    line, abstract, introduction, conclusions and the remaining body text.
@@ -63,7 +65,7 @@ except ImportError as exc:  # pragma: no cover
         "    pip install -r requirements.txt"
     )
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
 __author__ = "Jorge Soria Ruiz-Ogarrio, Carlos Estévez-Mendoza, Miguel Martín Parra"
 __license__ = "MIT"
 # If you use this script or its results, cite it: see README.md and CITATION.cff.
@@ -88,6 +90,10 @@ DEFAULT_CONFIG = {
     "repetition": "log",
     "phrase_length_bonus": 0.3,
     "single_word_factor": 0.5,
+    "single_word_factor_dictionary": 0.7,
+    "count_inside_longer_phrases": False,
+    "reserved_new_keywords": 1,
+    "reserved_new_min_ratio": 0.5,
     "max_keywords_sharing_a_word": 2,
     "min_count_for_new_keyword": 2,
     "fallback_fraction": 0.1,
@@ -96,6 +102,10 @@ DEFAULT_CONFIG = {
     "dictionary_column": 1,
     "dictionary_count_column": 2,
     "dictionary_equivalents_column": 3,
+    "dictionary_group_column": 4,
+    "synonyms_file": "",
+    "repair_split_words": True,
+    "english_words_file": "english_words.txt",
     "stopwords_file": "stopwords.txt",
     "generic_words_file": "generic_words.txt",
 }
@@ -105,6 +115,13 @@ ABSTRACT_MAX_WORDS = 500      # an abstract with no clear end is cut here
 SUBPHRASE_ABSORB_RATIO = 0.8  # "convolutional neural" is dropped when it almost
                               # always occurs inside "convolutional neural network"
 DETAIL_ROWS_PER_PAPER = 15    # candidates listed per paper in the Details sheet
+SPLIT_PAGE_SHARE = 0.08       # a page is repaired when joining pieces removes this share of its words
+SPLIT_PAGE_MIN_WORDS = 30
+
+# Filled when the dictionary and the English word list are loaded.
+GROUPS = {}         # key of a dictionary term -> key of its group of equivalent keywords
+GROUP_NAMES = {}    # key of a group -> the keyword shown for the whole group
+ENGLISH_WORDS = set()
 
 
 # --------------------------------------------------------------------------
@@ -151,10 +168,45 @@ def to_number(value) -> float:
         return 0.0
 
 
-def load_dictionary(path: Path, config: dict) -> tuple:
+def term_tokens(term: str) -> list:
+    """Words of a dictionary term. Punctuation separates words, as it does in the
+    papers, so "tax/subsidy structure" is three words and not just "structure"."""
+    return [t for t in tokenize_fragment(re.sub(r"[^\w\s'’\-]+", " ", term)) if t]
+
+
+def load_synonyms(path: Path, terms: dict, counts: dict) -> int:
+    """Read a synonyms file: one group of equivalent keywords per line, separated
+    by semicolons. The first keyword of a line is the one shown for the group.
+    Keywords that are not in the dictionary are added to it. Returns the number of groups."""
+    groups = 0
+    with open(path, encoding="utf-8-sig") as handle:
+        for line in handle:
+            names = [" ".join(name.split()) for name in re.split(r"[;\t]", line)]
+            members = []
+            for name in names:
+                tokens = term_tokens(name)
+                if tokens:
+                    members.append((make_key(tokens), name))
+            if len(members) < 2:
+                continue
+            groups += 1
+            group, shown = members[0]
+            group = GROUPS.get(group, group)  # the first keyword may already belong to a group
+            GROUP_NAMES.setdefault(group, shown)
+            for key, name in members:
+                terms.setdefault(key, name)
+                counts.setdefault(key, 0.0)
+                GROUPS[key] = group
+    return groups
+
+
+def load_dictionary(path: Path, config: dict, synonyms_path: Path = None) -> tuple:
     """Read the keyword dictionary.
 
     Returns ({key: term as written}, {key: weight between 0 and 1}).
+    An optional fourth column names the preferred keyword of a group of
+    equivalent keywords ("ndc" -> "notional defined contribution"). The terms of
+    a group are counted together and shown as that preferred keyword.
     The weight comes from the count column chosen with "dictionary_weighting":
     "equivalents" (count including equivalent keywords), "count" (plain count)
     or "equal" (every dictionary term weighs the same).
@@ -182,6 +234,9 @@ def load_dictionary(path: Path, config: dict) -> tuple:
             rows = list(csv.reader(handle, delimiter=delimiter))
 
     terms, counts = {}, {}
+    GROUPS.clear()
+    GROUP_NAMES.clear()
+    group_column = int(config.get("dictionary_group_column") or 0)
     too_long = 0
     for index, row in enumerate(rows):
         if len(row) < term_column:
@@ -193,7 +248,7 @@ def load_dictionary(path: Path, config: dict) -> tuple:
         if index == 0 and (term.lower() in ("keyword", "keywords", "term", "terms")
                            or (count_column and len(row) >= count_column and count == 0.0)):
             continue  # header row
-        tokens = [t for t in tokenize_fragment(term) if t]
+        tokens = term_tokens(term)
         if not tokens:
             continue
         if len(tokens) > max_words:
@@ -202,6 +257,19 @@ def load_dictionary(path: Path, config: dict) -> tuple:
         key = make_key(tokens)
         terms.setdefault(key, term)  # first spelling wins
         counts[key] = max(counts.get(key, 0.0), count)
+        if group_column and len(row) >= group_column:
+            name = " ".join(row[group_column - 1].split())
+            name_tokens = term_tokens(name)
+            if name_tokens and not (index == 0 and to_number(row[count_column - 1] if count_column
+                                                             and len(row) >= count_column else "") == 0.0):
+                group = make_key(name_tokens)
+                GROUPS.setdefault(key, group)
+                GROUP_NAMES.setdefault(group, name)
+    if synonyms_path is not None:
+        if synonyms_path.exists():
+            print(f"Synonyms: {load_synonyms(synonyms_path, terms, counts)} groups read from {synonyms_path.name}.")
+        else:
+            print(f"Note: synonyms file {synonyms_path} not found, no synonyms are used.")
     if too_long:
         print(f"Note: {too_long} dictionary terms have more than {max_words} words and were ignored.")
 
@@ -218,6 +286,13 @@ def load_dictionary(path: Path, config: dict) -> tuple:
         else:
             share = math.log1p(counts[key]) / math.log1p(largest)
             weights[key] = round(floor + (1.0 - floor) * share, 6)
+    # the terms of a group share the weight of its strongest member
+    best = {}
+    for key in terms:
+        group = GROUPS.get(key, key)
+        best[group] = max(best.get(group, 0.0), weights[key])
+    for key in terms:
+        weights[key] = best[GROUPS.get(key, key)]
     return terms, weights
 
 
@@ -261,6 +336,85 @@ def clean_text(text: str) -> str:
                   lambda m: m.group(1) + (" " if m.group(1).lower() in SHORT_WORDS else "") + m.group(2), text)
     text = re.sub(r"\b([^\W\d_]*(?:fi|fl)) ([a-z]{2,})\b", LIGATURE_JOIN, text)
     return text
+
+
+def load_english_words(path: Path, dictionary: dict, stopwords: set) -> None:
+    """Word list used only to repair words that a PDF stores in pieces."""
+    ENGLISH_WORDS.clear()
+    if not path.exists():
+        print(f"Note: {path.name} not found, words split into pieces will not be repaired.")
+        return
+    with open(path, encoding="utf-8") as handle:
+        ENGLISH_WORDS.update(line.strip().lower() for line in handle if line.strip())
+    ENGLISH_WORDS.update(stopwords)
+    for key in dictionary:
+        ENGLISH_WORDS.update(key)
+    for term in dictionary.values():
+        ENGLISH_WORDS.update(part for part in re.split(r"[^a-z]+", term.lower()) if len(part) > 1)
+
+
+PIECE = re.compile(r"^([^\w]*)([^\W\d_]+)([^\w]*)$")
+
+
+def join_pieces(text: str) -> str:
+    """'the pub lic pen sion sys tem' -> 'the public pension system'."""
+    tokens = text.split(" ")
+    if len(tokens) > 1 and tokens[-1] in ("-", "\u2010") and tokens[-2].isalpha():
+        tokens[-2:] = [tokens[-2] + "-"]  # 'sys -' at a line end: let the next line complete it
+    parts = [PIECE.match(token) for token in tokens]
+    out = []
+    i = 0
+    while i < len(tokens):
+        joined = 0
+        if parts[i] and not parts[i].group(3):
+            for n in range(min(5, len(tokens) - i), 1, -1):
+                group = parts[i:i + n]
+                if not all(group):
+                    continue
+                # nothing but letters between the pieces, and no capital after the first piece
+                if any(m.group(3) for m in group[:-1]) or any(m.group(1) or not m.group(2).islower()
+                                                              for m in group[1:]):
+                    continue
+                pieces = [m.group(2).lower() for m in group]
+                word = "".join(pieces)
+                if word not in ENGLISH_WORDS:
+                    continue
+                if all(piece in SHORT_WORDS or (len(piece) > 2 and piece in ENGLISH_WORDS) for piece in pieces) \
+                        and any(piece in SHORT_WORDS for piece in pieces):
+                    continue  # 'a part', 'in to': real words, leave them
+                out.append(group[0].group(1) + "".join(m.group(2) for m in group) + group[-1].group(3))
+                joined = n
+                break
+        if joined:
+            i += joined
+        else:
+            out.append(tokens[i])
+            i += 1
+    return " ".join(out)
+
+
+def repair_split_words(lines: list) -> int:
+    """Rejoin words stored in pieces ("con tri bu tions"). A page is changed only
+    when joining shortens it clearly, which normal text never does. Returns the
+    number of repaired pages."""
+    if not ENGLISH_WORDS:
+        return 0
+    by_page = defaultdict(list)
+    for line in lines:
+        by_page[line.page].append(line)
+    repaired = 0
+    for page in sorted(by_page):
+        before = sum(len(line.text.split()) for line in by_page[page])
+        if before < SPLIT_PAGE_MIN_WORDS:
+            continue
+        joined = [join_pieces(line.text) for line in by_page[page]]
+        after = sum(len(text.split()) for text in joined)
+        if after > (1.0 - SPLIT_PAGE_SHARE) * before:
+            continue
+        for line, text in zip(by_page[page], joined):
+            line.text = text
+        repaired += 1
+    return repaired
 
 
 def tokenize_fragment(fragment: str) -> list:
@@ -1089,44 +1243,76 @@ def split_sections(lines: list, title: str, after_title: int, body_size: float, 
 # Scoring
 # --------------------------------------------------------------------------
 
-def count_candidates(texts: dict, dictionary: dict, stopwords: set, generic: set, max_words: int) -> tuple:
+# Words that never belong to a new keyword: they come from publisher lines,
+# download stamps and journal names. Dictionary terms are not affected.
+NOISE_WORDS = set("journal publishing publisher publishers ltd press vol volume papers paper review user "
+                  "university universidad conference congress proceedings doi isbn issn copyright "
+                  "downloaded www http https".split())
+# Words ending in -ly are adverbs ("particularly", "directly") and end a new
+# phrase like a stopword does, except these.
+LY_KEPT = set("early family elderly supply apply reply imply comply rely ally italy july assembly anomaly "
+              "monopoly oligopoly multiply likely unlikely costly timely orderly daily weekly monthly "
+              "quarterly yearly hourly".split())
+
+
+def breaks_phrase(token: str, stopwords: set) -> bool:
+    return token in stopwords or token in NOISE_WORDS \
+        or (len(token) > 5 and token.endswith("ly") and token not in LY_KEPT)
+
+
+def count_candidates(texts: dict, dictionary: dict, stopwords: set, generic: set, max_words: int,
+                     inside_longer: bool = False) -> tuple:
     """Count dictionary terms and new phrases per section.
 
-    Returns (counts, surface forms) where counts[key][section] = occurrences.
+    Returns (counts, surface forms, totals). counts[key][section] is the number
+    of occurrences that are not part of a longer phrase of the paper (a longer
+    dictionary term, or a longer new phrase that occurs at least twice), unless
+    `inside_longer` is true. totals[key] counts every occurrence.
     """
     new_counts = defaultdict(Counter)
     dict_counts = defaultdict(Counter)
     surface = defaultdict(Counter)
     longest_term = max((len(key) for key in dictionary), default=0)
+    found = []  # per fragment: (section, [(start, end, key), ...]) in positions of `keys`
 
     for section in SECTIONS:
         for tokens in fragments(texts.get(section, "")):
-            keys = []  # hyphenated words are split so both spellings match
+            keys = []    # hyphenated words are split so both spellings match
+            starts = []  # position in `keys` where each token begins
             for token in tokens:
+                starts.append(len(keys))
                 keys.extend(make_key([token]) if token else [None])
+            starts.append(len(keys))
+            here = []
             # (a) dictionary terms, matched as written (stopwords allowed inside)
             for n in range(1, longest_term + 1):
                 for i in range(len(keys) - n + 1):
                     gram = tuple(keys[i:i + n])
                     if None not in gram and gram in dictionary:
                         dict_counts[gram][section] += 1
+                        here.append((i, i + n, gram))
             # (b) new phrases: runs of words without stopwords
-            run = []
-            for token in tokens + [None]:
-                if token and token not in stopwords:
-                    run.append(token)
+            run = []  # token positions
+            for position, token in enumerate(tokens + [None]):
+                if token and not breaks_phrase(token, stopwords):
+                    run.append(position)
                     continue
                 for n in range(1, max_words + 1):
                     for i in range(len(run) - n + 1):
-                        words = run[i:i + n]
+                        words = [tokens[j] for j in run[i:i + n]]
                         if n == 1 and len(words[0]) < 3:
                             continue
                         if all(w in generic or singular(w) in generic for w in words):
                             continue
                         key = make_key(words)
+                        if len(set(key)) < len(key):
+                            continue  # "yes yes yes": a table column, not a phrase
                         new_counts[key][section] += 1
                         surface[key][" ".join(words)] += 1
+                        if key not in dictionary:
+                            here.append((starts[run[i]], starts[run[i + n - 1] + 1], key))
                 run = []
+            found.append((section, here))
 
     # Drop fragments of longer phrases ("convolutional neural" inside "... network").
     totals = {key: sum(c.values()) for key, c in new_counts.items()}
@@ -1139,7 +1325,22 @@ def count_candidates(texts: dict, dictionary: dict, stopwords: set, generic: set
                 absorbed.add(sub)
     counts = {key: c for key, c in new_counts.items() if key not in absorbed and key not in dictionary}
     counts.update(dict_counts)
-    return counts, surface
+    totals = {key: sum(c.values()) for key, c in counts.items()}
+    if inside_longer:
+        return counts, surface, totals
+
+    # Occurrences inside a longer phrase of the paper belong to that phrase:
+    # "pension" in "pension system" is not also counted for "pension".
+    phrases = {key for key, total in totals.items() if len(key) > 1 and (key in dictionary or total >= 2)}
+    for section, here in found:
+        spans = [(start, end) for start, end, key in here if key in phrases]
+        if not spans:
+            continue
+        for start, end, key in here:
+            if key in counts and any(s <= start and end <= e and e - s > end - start for s, e in spans):
+                counts[key][section] -= 1
+    counts = {key: Counter({s: n for s, n in c.items() if n > 0}) for key, c in counts.items()}
+    return counts, surface, totals
 
 
 def repetition_value(count: int, mode: str) -> float:
@@ -1157,48 +1358,67 @@ def contains(long: tuple, short: tuple) -> bool:
     return any(long[i:i + n] == short for i in range(len(long) - n + 1))
 
 
-def rank_keywords(counts: dict, surface: dict, dictionary: dict, term_weights: dict, config: dict) -> list:
+def rank_keywords(counts: dict, surface: dict, dictionary: dict, term_weights: dict, config: dict,
+                  totals: dict = None) -> list:
     """Return every eligible candidate, best first, with a 'selected' flag."""
     weights = config["section_weights"]
+    totals = totals or {key: sum(c.values()) for key, c in counts.items()}
+
+    # Equivalent dictionary keywords are one candidate: their counts are added.
+    merged = {}
+    for key in sorted(counts):
+        group = GROUPS.get(key, key) if key in dictionary else key
+        entry = merged.setdefault((key in dictionary, group), {"keys": [], "counts": Counter(), "total": 0})
+        entry["keys"].append(key)
+        entry["counts"].update(counts[key])
+        entry["total"] += totals.get(key, 0)
+
     rows = []
-    for key, per_section in counts.items():
-        in_dictionary = key in dictionary
-        total = sum(per_section.values())
-        if not in_dictionary and total < config["min_count_for_new_keyword"] \
+    for (in_dictionary, key), entry in merged.items():
+        per_section = entry["counts"]
+        if not in_dictionary and entry["total"] < config["min_count_for_new_keyword"] \
                 and not per_section.get("title") and not per_section.get("author_keywords"):
             continue
         score = sum(float(weights.get(s, 0.0)) * repetition_value(per_section.get(s, 0), config["repetition"])
                     for s in SECTIONS)
         if in_dictionary:
-            text = dictionary[key]
-            score *= 1.0 + float(config["dictionary_bonus"]) * term_weights.get(key, 1.0)
+            text = GROUP_NAMES.get(key) or dictionary[entry["keys"][0]]
+            weight = max(term_weights.get(k, 1.0) for k in entry["keys"])
+            score *= 1.0 + float(config["dictionary_bonus"]) * weight
         else:
             text = sorted(surface[key].items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+            weight = None
         words = len(text.split())
         score *= 1.0 + float(config["phrase_length_bonus"]) * (words - 1)
-        if words == 1 and not in_dictionary:
-            score *= float(config["single_word_factor"])
+        if words == 1:
+            score *= float(config["single_word_factor_dictionary" if in_dictionary else "single_word_factor"])
         if score <= 0:
             continue
-        rows.append({"key": key, "keyword": text, "score": round(score, 6),
+        rows.append({"key": key, "keys": entry["keys"], "keyword": text, "score": round(score, 6),
                      "source": "dictionary" if in_dictionary else "new",
-                     "term_weight": term_weights.get(key, 1.0) if in_dictionary else None,
-                     "counts": dict(per_section), "selected": False})
+                     "term_weight": weight, "counts": dict(per_section), "selected": False})
     rows.sort(key=lambda r: (-r["score"], -len(r["key"]), r["keyword"]))
 
     wanted = int(config["keywords_per_paper"])
     max_new = config.get("max_new_keywords")
     max_share = config.get("max_keywords_sharing_a_word")
+
+    def overlaps(row, others) -> bool:
+        return any(contains(a, b) or contains(b, a) for other in others for a in other["keys"] for b in row["keys"])
+
+    def words_of(row) -> set:
+        return {word for k in row["keys"] for word in k}
+
     chosen = []
     new_used = 0
     word_use = Counter()
     for row in rows:
         if len(chosen) >= wanted:
             break
-        if any(contains(c["key"], row["key"]) or contains(row["key"], c["key"]) for c in chosen):
+        if overlaps(row, chosen):
             continue
         if max_share is not None and row["source"] == "new" \
-                and any(word_use[word] >= int(max_share) for word in set(row["key"])):
+                and any(word_use[word] >= int(max_share) for word in words_of(row)):
             continue  # keeps the keywords of a paper varied
         if row["source"] == "new":
             if max_new is not None and new_used >= int(max_new):
@@ -1206,7 +1426,39 @@ def rank_keywords(counts: dict, surface: dict, dictionary: dict, term_weights: d
             new_used += 1
         row["selected"] = True
         chosen.append(row)
-        word_use.update(set(row["key"]))
+        word_use.update(words_of(row))
+
+    # Places kept for new phrases: a strong new phrase replaces the weakest
+    # dictionary keyword, so the result is not limited to what the dictionary knows.
+    reserved = int(config.get("reserved_new_keywords") or 0)
+    if max_new is not None:
+        reserved = min(reserved, int(max_new))
+    ratio = float(config.get("reserved_new_min_ratio") or 0.0)
+    while len(chosen) >= wanted and sum(1 for c in chosen if c["source"] == "new") < reserved:
+        weakest = [c for c in chosen if c["source"] == "dictionary"][-1]
+        others = [c for c in chosen if c is not weakest]
+        use = Counter()
+        for c in others:
+            use.update(words_of(c))
+        candidate = None
+        for row in rows:
+            if row["selected"] or row["source"] != "new" or len(row["keyword"].split()) < 2:
+                continue
+            if not any(row["counts"].get(section) for section in SECTIONS if section != "body"):
+                continue  # seen only in the main text: not strong enough to displace a dictionary keyword
+            if row["score"] < ratio * weakest["score"]:
+                break
+            if overlaps(row, others):
+                continue
+            if max_share is not None and any(use[word] >= int(max_share) for word in words_of(row)):
+                continue
+            candidate = row
+            break
+        if candidate is None:
+            break
+        weakest["selected"] = False
+        candidate["selected"] = True
+        chosen = sorted(others + [candidate], key=lambda r: -r["score"])
     return rows
 
 
@@ -1238,8 +1490,10 @@ def process_pdf(path: Path, dictionary: dict, term_weights: dict, stopwords: set
 
 def analyse_lines(result: dict, lines: list, pages: int, meta: dict, path: Path, dictionary: dict,
                   term_weights: dict, stopwords: set, generic: set, config: dict) -> dict:
-    lines = drop_headers_and_footers(lines, pages)
     notes = result["notes"]
+    if config.get("repair_split_words") and repair_split_words(lines):
+        notes.append("split words repaired")
+    lines = drop_headers_and_footers(lines, pages)
 
     # Cover sheets added by archives and publishers (up to two pages) are not part
     # of the paper, but their "Title:" and "Author(s):" lines are reliable.
@@ -1348,10 +1602,11 @@ def analyse_lines(result: dict, lines: list, pages: int, meta: dict, path: Path,
     texts, section_notes = split_sections(lines, title, after_title, body_size, body_bold, body_font, config)
     notes.extend(section_notes)
     result["sections"] = {name: len(texts.get(name, "").split()) for name in SECTIONS}
-    counts, surface = count_candidates(texts, dictionary, stopwords, generic,
-                                       int(config["max_words_per_keyword"]))
-    result["ranking"] = rank_keywords(counts, surface, dictionary, term_weights, config)
-    result["keywords"] = [row for row in result["ranking"] if row["selected"]]
+    counts, surface, totals = count_candidates(texts, dictionary, stopwords, generic,
+                                               int(config["max_words_per_keyword"]),
+                                               bool(config.get("count_inside_longer_phrases")))
+    result["ranking"] = rank_keywords(counts, surface, dictionary, term_weights, config, totals)
+    result["keywords"] = sorted((row for row in result["ranking"] if row["selected"]), key=lambda r: -r["score"])
     if len(result["keywords"]) < int(config["keywords_per_paper"]):
         notes.append("fewer keywords than requested")
     return result
@@ -1426,6 +1681,8 @@ def main() -> None:
     parser.add_argument("input", nargs="?", default="pdfs", help="folder with PDFs, or one PDF (default: pdfs)")
     parser.add_argument("-o", "--output", default="keywords.xlsx", help="Excel file to write (default: keywords.xlsx)")
     parser.add_argument("-d", "--dictionary", help="keyword dictionary, .csv or .xlsx (default: from config.json)")
+    parser.add_argument("-s", "--synonyms", help="synonyms file, one group of equivalent keywords per line "
+                                                 "separated by semicolons (default: from config.json)")
     parser.add_argument("-c", "--config", default=str(here / "config.json"), help="settings file (default: config.json)")
     args = parser.parse_args()
 
@@ -1440,7 +1697,13 @@ def main() -> None:
     stopwords = load_word_list(beside_config(config["stopwords_file"]))
     generic = load_word_list(beside_config(config["generic_words_file"]))
     dictionary_path = Path(args.dictionary) if args.dictionary else beside_config(config["dictionary_file"])
-    dictionary, term_weights = load_dictionary(dictionary_path, config)
+    synonyms_path = None
+    if args.synonyms or config.get("synonyms_file"):
+        synonyms_path = Path(args.synonyms) if args.synonyms else beside_config(config["synonyms_file"])
+        config["synonyms_file"] = synonyms_path.name  # shown on the Settings sheet
+    dictionary, term_weights = load_dictionary(dictionary_path, config, synonyms_path)
+    if config.get("repair_split_words"):
+        load_english_words(beside_config(config["english_words_file"]), dictionary, stopwords)
 
     source = Path(args.input)
     if source.is_file():

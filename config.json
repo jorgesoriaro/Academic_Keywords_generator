@@ -1,34 +1,37 @@
 {
   "keywords_per_paper": 5,
   "max_words_per_keyword": 5,
-
   "section_weights": {
-    "title": 5.0,
+    "title": 8.0,
     "author_keywords": 4.0,
-    "abstract": 3.0,
+    "abstract": 8.0,
     "introduction": 2.0,
     "conclusions": 2.0,
     "body": 1.0
   },
-
-  "dictionary_bonus": 1.0,
+  "dictionary_bonus": 4.0,
   "dictionary_weighting": "equivalents",
   "dictionary_min_weight": 0.25,
   "max_new_keywords": null,
-
   "repetition": "log",
-  "phrase_length_bonus": 0.3,
-  "single_word_factor": 0.5,
+  "phrase_length_bonus": 0.8,
+  "single_word_factor": 0.8,
   "max_keywords_sharing_a_word": 2,
   "min_count_for_new_keyword": 2,
-
   "fallback_fraction": 0.1,
   "max_introduction_words": 2000,
-
   "dictionary_file": "dictionary.csv",
   "dictionary_column": 1,
   "dictionary_count_column": 2,
   "dictionary_equivalents_column": 3,
   "stopwords_file": "stopwords.txt",
-  "generic_words_file": "generic_words.txt"
+  "generic_words_file": "generic_words.txt",
+  "single_word_factor_dictionary": 0.85,
+  "count_inside_longer_phrases": true,
+  "reserved_new_keywords": 0,
+  "reserved_new_min_ratio": 0.5,
+  "dictionary_group_column": 4,
+  "synonyms_file": "synonyms.txt",
+  "repair_split_words": true,
+  "english_words_file": "english_words.txt"
 }

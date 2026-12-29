@@ -112,15 +112,56 @@ score = sum over sections( section_weight x repetition(count in that section) )
 Because the file name helps to confirm the title, naming a PDF after its title
 improves the result. It is not required.
 
+## How the choice is refined
+
+- **Equivalent keywords are one keyword.** With a synonyms file or a fourth
+  dictionary column (see below), "ndc" and "notional defined contribution" are
+  counted together and are never both chosen for the same paper.
+- **Words inside longer phrases.** With `count_inside_longer_phrases` set to
+  `false`, "pension" inside "pension system" counts for the longer phrase only.
+  This gives more specific keywords. The shipped setting is `true`.
+- **New phrases.** `max_new_keywords` limits keywords that are not in the
+  dictionary (0 = dictionary only). `reserved_new_keywords` does the opposite and
+  keeps places for strong new phrases.
+- **Words stored in pieces are repaired.** Some PDFs store "contributions" as
+  "con tri bu tions". Pages where joining such pieces clearly shortens the text
+  are repaired with the English word list `english_words.txt`, and the row gets
+  the note `split words repaired`.
+- **Cleaner new phrases.** Adverbs ending in -ly end a phrase, and words from
+  publisher lines (journal, publishing, university, ...) cannot be part of a new
+  keyword.
+
+## The shipped settings
+
+Two settings files are included:
+
+- `config.json` is used by default. It favours dictionary terms found in the
+  title and the abstract (title 8, abstract 8, introduction 2, conclusions 2,
+  body 1, `dictionary_bonus` 4, `phrase_length_bonus` 0.8) and still proposes
+  new keywords where the dictionary does not cover a paper. It works with any
+  dictionary, also a small one.
+- `config_tuned.json` is the same with `max_new_keywords` 0, so only dictionary
+  terms are chosen. Use it with `-c config_tuned.json` when you have a complete
+  dictionary of your field.
+
+These values were tuned on 40 papers of the pension literature whose author
+keywords were known but had been removed from the PDFs. With the authors' field
+dictionary and `config_tuned.json`, the script matched 28% of the author keywords
+exactly and 43% exactly or as a variant (26% and 40% on papers not used for
+tuning). The table below lists the values the script uses when a setting is
+missing from the settings file.
+
 ## Keyword dictionary
 
-A `.csv` or `.xlsx` file with one keyword per row and three columns:
+A `.csv` or `.xlsx` file with one keyword per row and three columns (a fourth is
+optional):
 
 | Column | Content |
 |---|---|
 | 1 | The keyword. |
 | 2 | How many times it appears in the analysed literature. |
 | 3 | The same count including equivalent keywords (for example `pay-as-bid`, `pay as bid` and `PABA` together). |
+| 4 (optional) | The preferred keyword of a group of equivalents. Rows with the same text here are treated as one keyword and shown with this text. Leave it empty for keywords without equivalents. Example: the rows `ndc` and `notional defined contribution` both get `notional defined contribution`. |
 
 A header row is optional. The setting `dictionary_weighting` decides how the counts are used:
 
@@ -147,12 +188,18 @@ one keyword. Other equivalents, such as abbreviations, are separate rows.
 | `repetition` | "log" | How repetition counts: `"log"` (1 + ln n, strong dampening), `"sqrt"` (medium) or `"linear"` (every repetition counts fully). |
 | `phrase_length_bonus` | 0.3 | Extra weight per additional word, so specific phrases beat single words. |
 | `single_word_factor` | 0.5 | Multiplier for new one-word keywords. Lower it to get fewer single words. |
+| `single_word_factor_dictionary` | 0.7 | Multiplier for one-word dictionary keywords. 1.0 treats them like longer dictionary terms. |
+| `count_inside_longer_phrases` | false | `false`: a word or phrase is not counted where it is part of a longer phrase of the paper. `true`: every occurrence counts. |
+| `reserved_new_keywords` | 1 | Places kept for new phrases (not in the dictionary) when strong ones exist. 0 switches this off. |
+| `reserved_new_min_ratio` | 0.5 | A new phrase takes a reserved place only if its score is at least this share of the score of the dictionary keyword it replaces. |
 | `max_keywords_sharing_a_word` | 2 | Keeps keywords varied: a new phrase is skipped when one of its words is already used in this many chosen keywords. `null` switches it off. |
 | `min_count_for_new_keyword` | 2 | A new phrase must occur at least this often, unless it is in the title or in the paper's own keywords. |
 | `fallback_fraction` | 0.1 | When no "Introduction" or "Conclusions" heading is found, this share of the start and end of the text is used instead. |
 | `max_introduction_words` | 2000 | Safety limit for the introduction when the next heading is not recognised. |
 | `dictionary_file` | dictionary.csv | Default dictionary. |
 | `dictionary_column`, `dictionary_count_column`, `dictionary_equivalents_column` | 1, 2, 3 | Where the keyword and the two counts are (1 = first column). |
+| `dictionary_group_column` | 4 | Column with the preferred keyword of a group of equivalents. 0 ignores it. |
+| `repair_split_words`, `english_words_file` | true, english_words.txt | Repair of words stored in pieces, and the word list it uses. |
 | `stopwords_file`, `generic_words_file` | stopwords.txt, generic_words.txt | The two word lists described below. |
 
 ## Word lists
@@ -168,6 +215,30 @@ Both are plain text files, one word per line. Edit them freely.
 
 Dictionary terms are matched exactly as you wrote them, so a term such as
 `quality of life` works even though `of` is a stopword.
+
+### Synonyms file
+
+Instead of the fourth dictionary column you can give a separate text file with
+one group of equivalent keywords per line, separated by semicolons:
+
+```
+notional defined contribution;ndc;ndc scheme;ndc system
+pay-as-you-go;payg;paygo
+```
+
+The first keyword of a line is the one shown for the whole group. The others are
+counted together with it and are never chosen next to it. Keywords of the file
+that are missing from the dictionary are added to it, and the group gets the
+weight of its strongest member. Use it with `-s`, or name it in the setting
+`synonyms_file`:
+
+```
+python keyword_generator.py -s synonyms.txt
+```
+
+`english_words.txt` is a general English word list used only to repair
+words stored in pieces. It comes from SCOWL by Kevin Atkinson; its licence is in
+`english_words_LICENSE.txt` and must stay with the file.
 
 ## Known limits
 
@@ -226,7 +297,7 @@ thesis, dataset or software that uses the scripts or results produced with them.
 Cite it as:
 
 > Soria Ruiz-Ogarrio, J., Estévez-Mendoza, C., & Martín Parra, M. (2026).
-> *Keyword generator for academic papers* (Version 2.0.0) [Computer software].
+> *Keyword generator for academic papers* (Version 3.0.0) [Computer software].
 
 Add the address of this repository to the reference. The same details are in
 `CITATION.cff`, which GitHub shows under "Cite this repository".

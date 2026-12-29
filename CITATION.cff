@@ -3,7 +3,7 @@ message: "If you use this software or results produced with it, you must cite it
 title: "Keyword generator for academic papers"
 type: software
 license: MIT
-version: 2.0.0
+version: 3.0.0
 date-released: 2026-12-29
 authors:
   - family-names: "Soria Ruiz-Ogarrio"
