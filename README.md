@@ -140,15 +140,18 @@ Two settings files are included:
   body 1, `dictionary_bonus` 4, `phrase_length_bonus` 0.8) and still proposes
   new keywords where the dictionary does not cover a paper. It works with any
   dictionary, also a small one.
-- `config_tuned.json` is the same with `max_new_keywords` 0, so only dictionary
-  terms are chosen. Use it with `-c config_tuned.json` when you have a complete
+- `config_adjusted.json` is the same with `max_new_keywords` 0, so only dictionary
+  terms are chosen. Use it with `-c config_adjusted.json` when you have a complete
   dictionary of your field.
 
 These values were tuned on 40 papers of the pension literature whose author
-keywords were known but had been removed from the PDFs. With the authors' field
-dictionary and `config_tuned.json`, the script matched 28% of the author keywords
-exactly and 43% exactly or as a variant (26% and 40% on papers not used for
-tuning). The table below lists the values the script uses when a setting is
+keywords were known but had been removed from the PDFs (187 author keywords).
+With the authors' field dictionary and `config_adjusted.json`, the script matched
+53 of them exactly (28%) and 83 exactly or as a variant (44%). On papers not used
+for tuning (5-fold cross-validation) the figures are 25% and 41%. When each
+paper's own keywords are first removed from the dictionary, unless another paper
+supports them, they are 20% and 36%. A variant is the same synonym group or one
+keyword contained in the other. The table below lists the values the script uses when a setting is
 missing from the settings file.
 
 ## Keyword dictionary
@@ -298,8 +301,9 @@ Cite it as:
 
 > Soria Ruiz-Ogarrio, J., Estévez-Mendoza, C., & Martín Parra, M. (2026).
 > *Keyword generator for academic papers* (Version 3.0.0) [Computer software].
+> https://github.com/jorgesoriaro/Academic_Keywords_generator
 
-Add the address of this repository to the reference. The same details are in
+The same details are in
 `CITATION.cff`, which GitHub shows under "Cite this repository".
 
 ## Licence

@@ -2,6 +2,8 @@ cff-version: 1.2.0
 message: "If you use this software or results produced with it, you must cite it as below."
 title: "Keyword generator for academic papers"
 type: software
+repository-code: "https://github.com/jorgesoriaro/Academic_Keywords_generator"
+url: "https://github.com/jorgesoriaro/Academic_Keywords_generator"
 license: MIT
 version: 3.0.0
 date-released: 2026-12-29
